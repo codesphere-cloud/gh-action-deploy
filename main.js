@@ -43942,6 +43942,33 @@ var require_constants11 = __commonJS({
     9007199254740991;
     var MAX_SAFE_COMPONENT_LENGTH = 16;
     var MAX_SAFE_BUILD_LENGTH = MAX_LENGTH - 6;
+    var WHITESPACE_CHARACTERS = [
+      "	",
+      "\n",
+      "\v",
+      "\f",
+      "\r",
+      " ",
+      "\xA0",
+      "\u1680",
+      "\u2000",
+      "\u2001",
+      "\u2002",
+      "\u2003",
+      "\u2004",
+      "\u2005",
+      "\u2006",
+      "\u2007",
+      "\u2008",
+      "\u2009",
+      "\u200A",
+      "\u2028",
+      "\u2029",
+      "\u202F",
+      "\u205F",
+      "\u3000",
+      "\uFEFF"
+    ];
     var RELEASE_TYPES = [
       "major",
       "premajor",
@@ -43956,6 +43983,7 @@ var require_constants11 = __commonJS({
       MAX_SAFE_COMPONENT_LENGTH,
       MAX_SAFE_BUILD_LENGTH,
       MAX_SAFE_INTEGER,
+      WHITESPACE_CHARACTERS,
       RELEASE_TYPES,
       SEMVER_SPEC_VERSION,
       FLAG_INCLUDE_PRERELEASE: 1,
@@ -44856,6 +44884,197 @@ var require_lrucache = __commonJS({
   }
 });
 
+// node_modules/semver/internal/trim-comparator-whitespace.js
+var require_trim_comparator_whitespace = __commonJS({
+  "node_modules/semver/internal/trim-comparator-whitespace.js"(exports2, module2) {
+    "use strict";
+    var {
+      MAX_LENGTH,
+      MAX_SAFE_BUILD_LENGTH,
+      WHITESPACE_CHARACTERS
+    } = require_constants11();
+    var whitespace = new Uint8Array(65536);
+    for (const char of WHITESPACE_CHARACTERS) {
+      whitespace[char.charCodeAt(0)] = 1;
+    }
+    var isWhitespace = (char) => char !== void 0 && whitespace[char.charCodeAt(0)] === 1;
+    var isVersionPrefix = (char) => char === "v" || char === "=" || isWhitespace(char);
+    var isDigit = (char) => char !== void 0 && char >= "0" && char <= "9";
+    var isLetter = (char) => char !== void 0 && (char >= "a" && char <= "z" || char >= "A" && char <= "Z");
+    var isIdentifierCharacter = (char) => isDigit(char) || isLetter(char) || char === "-";
+    var isVersionStart = (char) => isDigit(char) || char === "x" || char === "X" || char === "*";
+    var findDigitsEndIndex = (range2, start, limit, digitRuns) => {
+      if (!isDigit(range2[start])) {
+        return start;
+      }
+      if (start >= digitRuns.start && start < digitRuns.end) {
+        return Math.min(start + limit, digitRuns.end);
+      }
+      if (start >= digitRuns.previousStart && start < digitRuns.previousEnd) {
+        return Math.min(start + limit, digitRuns.previousEnd);
+      }
+      let end = start + 1;
+      while (isDigit(range2[end])) {
+        end++;
+      }
+      digitRuns.previousStart = digitRuns.start;
+      digitRuns.previousEnd = digitRuns.end;
+      digitRuns.start = start;
+      digitRuns.end = end;
+      return Math.min(start + limit, end);
+    };
+    var findVersionNumberEndIndex = (range2, start, loose, digitRuns) => {
+      if (!loose && range2[start] === "0") {
+        return start + 1;
+      }
+      return findDigitsEndIndex(range2, start, loose ? MAX_LENGTH : MAX_LENGTH + 1, digitRuns);
+    };
+    var findPrereleaseIdentifierEndIndex = (range2, start, loose, digitRuns) => {
+      const digitsEnd = findDigitsEndIndex(range2, start, MAX_LENGTH, digitRuns);
+      if (isLetter(range2[digitsEnd]) || range2[digitsEnd] === "-") {
+        let end = digitsEnd + 1;
+        const limit = end + MAX_SAFE_BUILD_LENGTH;
+        while (end < limit && isIdentifierCharacter(range2[end])) {
+          end++;
+        }
+        return end;
+      }
+      return findVersionNumberEndIndex(range2, start, loose, digitRuns);
+    };
+    var findPrereleaseEndIndex = (range2, start, loose, digitRuns) => {
+      const hyphen = range2[start] === "-";
+      if (!loose && !hyphen) {
+        return start;
+      }
+      const identifierStart = start + (hyphen ? 1 : 0);
+      let end = findPrereleaseIdentifierEndIndex(range2, identifierStart, loose, digitRuns);
+      if (end === identifierStart) {
+        if (!loose || !hyphen) {
+          return start;
+        }
+        end = findPrereleaseIdentifierEndIndex(range2, start, loose, digitRuns);
+      }
+      while (range2[end] === ".") {
+        const next = findPrereleaseIdentifierEndIndex(range2, end + 1, loose, digitRuns);
+        if (next === end + 1) {
+          break;
+        }
+        end = next;
+      }
+      return end;
+    };
+    var findBuildIdentifierEndIndex = (range2, start) => {
+      let end = start;
+      while (end - start < MAX_SAFE_BUILD_LENGTH && isIdentifierCharacter(range2[end])) {
+        end++;
+      }
+      return end;
+    };
+    var findBuildEndIndex = (range2, start) => {
+      if (range2[start] !== "+") {
+        return start;
+      }
+      let end = findBuildIdentifierEndIndex(range2, start + 1);
+      if (end === start + 1) {
+        return start;
+      }
+      while (range2[end] === ".") {
+        const next = findBuildIdentifierEndIndex(range2, end + 1);
+        if (next === end + 1) {
+          break;
+        }
+        end = next;
+      }
+      return end;
+    };
+    var findLooseFullVersionEndIndex = (range2, start, digitRuns) => {
+      let end = start;
+      for (let component = 0; component < 3; component++) {
+        const next = findVersionNumberEndIndex(range2, end, true, digitRuns);
+        if (next === end) {
+          return start;
+        }
+        end = next;
+        if (component < 2) {
+          if (range2[end] !== ".") {
+            return start;
+          }
+          end++;
+        }
+      }
+      const prereleaseEnd = findPrereleaseEndIndex(range2, end, true, digitRuns);
+      return findBuildEndIndex(range2, prereleaseEnd);
+    };
+    var findPartialVersionComponentEndIndex = (range2, start, digitRuns) => {
+      if (isDigit(range2[start])) {
+        return findVersionNumberEndIndex(range2, start, false, digitRuns);
+      }
+      return isVersionStart(range2[start]) ? start + 1 : start;
+    };
+    var findPartialVersionEndIndex = (range2, start, digitRuns) => {
+      let end = findPartialVersionComponentEndIndex(range2, start, digitRuns);
+      for (let component = 0; component < 2; component++) {
+        if (range2[end] !== ".") {
+          return end;
+        }
+        const next = findPartialVersionComponentEndIndex(range2, end + 1, digitRuns);
+        if (next === end + 1) {
+          return end;
+        }
+        end = next;
+      }
+      const prereleaseEnd = findPrereleaseEndIndex(range2, end, false, digitRuns);
+      return findBuildEndIndex(range2, prereleaseEnd);
+    };
+    var findVersionEndIndex = (range2, start, digitRuns) => {
+      const fullVersionEnd = findLooseFullVersionEndIndex(range2, start, digitRuns);
+      return fullVersionEnd !== start ? fullVersionEnd : findPartialVersionEndIndex(range2, start, digitRuns);
+    };
+    var findRemovableWhitespaceIndex = (range2, matchStart) => {
+      let position = matchStart;
+      if (isWhitespace(range2[position])) {
+        position++;
+      }
+      if (range2[position] === "<" || range2[position] === ">") {
+        position++;
+      }
+      if (range2[position] === "=") {
+        position++;
+      }
+      return isWhitespace(range2[position]) ? position : -1;
+    };
+    var trimComparatorWhitespace = (range2) => {
+      let result = "";
+      let copyFrom = 0;
+      let cursor = 0;
+      const digitRuns = { start: -1, end: -1, previousStart: -1, previousEnd: -1 };
+      while (cursor < range2.length) {
+        const matchStart = cursor;
+        if (range2[cursor] === "<" || range2[cursor] === ">") {
+          cursor++;
+        } else if (!isVersionPrefix(range2[cursor]) && !isVersionStart(range2[cursor])) {
+          cursor++;
+          continue;
+        }
+        while (cursor < range2.length && isVersionPrefix(range2[cursor])) {
+          cursor++;
+        }
+        if (!isVersionStart(range2[cursor])) {
+          continue;
+        }
+        const whitespacePosition = findRemovableWhitespaceIndex(range2, matchStart);
+        if (whitespacePosition !== -1) {
+          result += range2.slice(copyFrom, whitespacePosition);
+          copyFrom = whitespacePosition + 1;
+        }
+        cursor = findVersionEndIndex(range2, cursor, digitRuns);
+      }
+      return result + range2.slice(copyFrom);
+    };
+    module2.exports = trimComparatorWhitespace;
+  }
+});
+
 // node_modules/semver/classes/range.js
 var require_range = __commonJS({
   "node_modules/semver/classes/range.js"(exports2, module2) {
@@ -44937,7 +45156,7 @@ var require_range = __commonJS({
         const hr = loose ? re2[t3.HYPHENRANGELOOSE] : re2[t3.HYPHENRANGE];
         range2 = range2.replace(hr, hyphenReplace(this.options.includePrerelease));
         debug2("hyphen replace", range2);
-        range2 = range2.replace(re2[t3.COMPARATORTRIM], comparatorTrimReplace);
+        range2 = trimComparatorWhitespace(range2);
         debug2("comparator trim", range2);
         range2 = range2.replace(re2[t3.TILDETRIM], tildeTrimReplace);
         debug2("tilde trim", range2);
@@ -45007,11 +45226,11 @@ var require_range = __commonJS({
     var Comparator = require_comparator();
     var debug2 = require_debug();
     var SemVer = require_semver();
+    var trimComparatorWhitespace = require_trim_comparator_whitespace();
     var {
       safeRe: re2,
       src,
       t: t3,
-      comparatorTrimReplace,
       tildeTrimReplace,
       caretTrimReplace
     } = require_re();
@@ -51072,6 +51291,7 @@ var require_constants13 = __commonJS({
 var require_buffer_util = __commonJS({
   "node_modules/ws/lib/buffer-util.js"(exports2, module2) {
     "use strict";
+    var { websocketMask, websocketUnmask } = require("http");
     var { EMPTY_BUFFER } = require_constants13();
     var FastBuffer = Buffer[Symbol.species];
     function concat(list, totalLength) {
@@ -51126,7 +51346,16 @@ var require_buffer_util = __commonJS({
       toBuffer,
       unmask: _unmask
     };
-    if (!process.env.WS_NO_BUFFER_UTIL) {
+    if (websocketMask) {
+      module2.exports.mask = function(source, mask, output2, offset, length) {
+        if (length < 24) _mask(source, mask, output2, offset, length);
+        else websocketMask(source, mask, output2, offset, length);
+      };
+      module2.exports.unmask = function(buffer, mask) {
+        if (buffer.length < 24) _unmask(buffer, mask);
+        else websocketUnmask(buffer, mask);
+      };
+    } else if (!process.env.WS_NO_BUFFER_UTIL) {
       try {
         const bufferUtil = require("bufferutil");
         module2.exports.mask = function(source, mask, output2, offset, length) {
@@ -52189,6 +52418,7 @@ var require_receiver3 = __commonJS({
             unmask(data, this._mask);
           }
         }
+        this._mask = void 0;
         if (this._opcode > 7) {
           this.controlMessage(data, cb);
           return;
@@ -52521,12 +52751,15 @@ var require_sender3 = __commonJS({
           target[2] = target[3] = 0;
           target.writeUIntBE(dataLength, 4, 6);
         }
-        if (!options.mask) return [target, data];
+        if (!options.mask) {
+          return dataLength ? [target, data] : [target];
+        }
         target[1] |= 128;
         target[offset - 4] = mask[0];
         target[offset - 3] = mask[1];
         target[offset - 2] = mask[2];
         target[offset - 1] = mask[3];
+        if (!dataLength) return [target];
         if (skipMasking) return [target, data];
         if (merge3) {
           applyMask(data, mask, target, offset, dataLength);
@@ -53283,6 +53516,7 @@ var require_websocket3 = __commonJS({
     var https = require("https");
     var http = require("http");
     var net = require("net");
+    var querystring = require("querystring");
     var tls = require("tls");
     var { randomBytes, createHash: createHash2 } = require("crypto");
     var { Duplex, Readable } = require("stream");
@@ -53340,21 +53574,38 @@ var require_websocket3 = __commonJS({
           this._isServer = false;
           this._redirects = 0;
           if (protocols === void 0) {
-            protocols = [];
+            if (!options || options.protocols === void 0) {
+              protocols = [];
+            } else if (Array.isArray(options.protocols)) {
+              protocols = options.protocols;
+            } else {
+              protocols = [options.protocols];
+            }
           } else if (!Array.isArray(protocols)) {
             if (typeof protocols === "object" && protocols !== null) {
               options = protocols;
-              protocols = [];
+              if (options.protocols === void 0) {
+                protocols = [];
+              } else if (Array.isArray(options.protocols)) {
+                protocols = options.protocols;
+              } else {
+                protocols = [options.protocols];
+              }
             } else {
               protocols = [protocols];
             }
           }
-          initAsClient(this, address, protocols, options);
+          options = initAsClient(this, address, protocols, options);
         } else {
-          this._autoPong = options.autoPong;
-          this._closeTimeout = options.closeTimeout;
           this._isServer = true;
         }
+        if (options.autoPong) {
+          this._autoPong = true;
+          this._autoPongComplete = () => autoPongComplete(this);
+          this._pendingAutoPongs = 0;
+          this._maxPendingAutoPongs = options.maxPendingAutoPongs | 0;
+        }
+        this._closeTimeout = options.closeTimeout;
       }
       /**
        * For historical reasons, the custom "nodebuffer" type is used by the default
@@ -53541,7 +53792,6 @@ var require_websocket3 = __commonJS({
           }
           return;
         }
-        this._readyState = _WebSocket.CLOSING;
         this._sender.close(code, data, !this._isServer, (err) => {
           if (err) return;
           this._closeFrameSent = true;
@@ -53549,6 +53799,7 @@ var require_websocket3 = __commonJS({
             this._socket.end();
           }
         });
+        this._readyState = _WebSocket.CLOSING;
         setCloseTimer(this);
       }
       /**
@@ -53765,6 +54016,7 @@ var require_websocket3 = __commonJS({
         maxBufferedChunks: 256 * 1024,
         maxFragments: 16 * 1024,
         maxPayload: 100 * 1024 * 1024,
+        maxPendingAutoPongs: 60,
         skipUTF8Validation: false,
         perMessageDeflate: true,
         followRedirects: false,
@@ -53773,14 +54025,13 @@ var require_websocket3 = __commonJS({
         socketPath: void 0,
         hostname: void 0,
         protocol: void 0,
+        protocols: void 0,
         timeout: void 0,
         method: "GET",
         host: void 0,
         path: void 0,
         port: void 0
       };
-      websocket._autoPong = opts.autoPong;
-      websocket._closeTimeout = opts.closeTimeout;
       if (!protocolVersions.includes(opts.protocolVersion)) {
         throw new RangeError(
           `Unsupported protocol version: ${opts.protocolVersion} (supported versions: ${protocolVersions.join(", ")})`
@@ -53796,10 +54047,9 @@ var require_websocket3 = __commonJS({
           throw new SyntaxError(`Invalid URL: ${address}`);
         }
       }
-      if (parsedUrl.protocol === "http:") {
-        parsedUrl.protocol = "ws:";
-      } else if (parsedUrl.protocol === "https:") {
-        parsedUrl.protocol = "wss:";
+      if (parsedUrl.protocol === "http:" || parsedUrl.protocol === "https:") {
+        parsedUrl = new URL2(parsedUrl);
+        parsedUrl.protocol = parsedUrl.protocol === "http:" ? "ws:" : "wss:";
       }
       websocket._url = parsedUrl.href;
       const isSecure = parsedUrl.protocol === "wss:";
@@ -53868,12 +54118,19 @@ var require_websocket3 = __commonJS({
         }
       }
       if (parsedUrl.username || parsedUrl.password) {
-        opts.auth = `${parsedUrl.username}:${parsedUrl.password}`;
+        const username = querystring.unescape(parsedUrl.username);
+        const password = querystring.unescape(parsedUrl.password);
+        opts.auth = `${username}:${password}`;
       }
       if (isIpcUrl) {
-        const parts = opts.path.split(":");
-        opts.socketPath = parts[0];
-        opts.path = parts[1];
+        const i = opts.path.indexOf(":");
+        if (i === -1) {
+          opts.socketPath = opts.path;
+          opts.path = "";
+        } else {
+          opts.socketPath = opts.path.slice(0, i);
+          opts.path = opts.path.slice(i + 1);
+        }
       }
       let req;
       if (opts.followRedirects) {
@@ -54017,6 +54274,7 @@ var require_websocket3 = __commonJS({
       } else {
         req.end();
       }
+      return opts;
     }
     function emitErrorAndClose(websocket, err) {
       websocket._readyState = WebSocket2.CLOSING;
@@ -54068,8 +54326,13 @@ var require_websocket3 = __commonJS({
     function receiverOnConclude(code, reason) {
       const websocket = this[kWebSocket];
       websocket._closeFrameReceived = true;
-      websocket._closeMessage = reason;
       websocket._closeCode = code;
+      if (reason.length === 0) {
+        websocket._closeMessage = EMPTY_BUFFER;
+      } else {
+        websocket._closeMessage = Buffer.allocUnsafeSlow(reason.length);
+        websocket._closeMessage.set(reason);
+      }
       if (websocket._socket[kWebSocket] === void 0) return;
       websocket._socket.removeListener("data", socketOnData);
       process.nextTick(resume, websocket._socket);
@@ -54100,8 +54363,18 @@ var require_websocket3 = __commonJS({
     }
     function receiverOnPing(data) {
       const websocket = this[kWebSocket];
-      if (websocket._autoPong) websocket.pong(data, !this._isServer, NOOP);
+      if (websocket._autoPong && websocket.readyState === WebSocket2.OPEN) {
+        if (websocket._maxPendingAutoPongs > 0 && websocket._pendingAutoPongs >= websocket._maxPendingAutoPongs) {
+          websocket.terminate();
+        } else {
+          websocket._pendingAutoPongs++;
+          websocket.pong(data, !this._isServer, websocket._autoPongComplete);
+        }
+      }
       websocket.emit("ping", data);
+    }
+    function autoPongComplete(websocket) {
+      websocket._pendingAutoPongs--;
     }
     function receiverOnPong(data) {
       this[kWebSocket].emit("pong", data);
@@ -54356,6 +54629,8 @@ var require_websocket_server = __commonJS({
        *     fragments
        * @param {Number} [options.maxPayload=104857600] The maximum allowed message
        *     size
+       * @param {Number} [options.maxPendingAutoPongs=60] The maximum number of
+       *     pending automatic pongs
        * @param {Boolean} [options.noServer=false] Enable no server mode
        * @param {String} [options.path] Accept only connections matching this path
        * @param {(Boolean|Object)} [options.perMessageDeflate=false] Enable/disable
@@ -54378,6 +54653,7 @@ var require_websocket_server = __commonJS({
           maxBufferedChunks: 256 * 1024,
           maxFragments: 16 * 1024,
           maxPayload: 100 * 1024 * 1024,
+          maxPendingAutoPongs: 60,
           skipUTF8Validation: false,
           perMessageDeflate: false,
           handleProtocols: null,
@@ -126486,6 +126762,12 @@ var withDefaultIfNull = (convert, makeDefault) => {
 };
 var LengthError = class extends TypeConversionFailure {
 };
+var toNonEmptyArrayWithMaxLength = (convert, maxLength) => (x2) => {
+  if (Array.isArray(x2) && x2.length > maxLength) {
+    throw new LengthError(`array of at most ${maxLength} items`, x2.length);
+  }
+  return toNonEmptyArray(convert)(x2);
+};
 var toNonEmptyStringWithMaxLength = (maxLength) => (x2) => {
   const s2 = toNonEmptyString(x2);
   if (s2.length > maxLength) {
@@ -127746,6 +128028,14 @@ var planMap = {
 };
 
 // packages/stubs/common/lib/auth/generatedAuthSchema.js
+var ORGANIZATION_PERMISSIONS = [
+  "can_manage_managed_service_providers",
+  "can_manage_oidc_role_mapping",
+  "can_manage_permissions",
+  "can_manage_resource_groups",
+  "can_view",
+  "can_view_permissions"
+];
 var RESOURCE_GROUP_PERMISSIONS = [
   "can_create_workspace",
   "can_delete",
@@ -127782,10 +128072,11 @@ var ORGANIZATION_ROLE_RELATIONS = {
   inheritedFrom: {}
 };
 var RESOURCE_GROUP_ROLE_RELATIONS = {
-  roles: ["admin", "member"],
+  roles: ["admin", "member", "viewer"],
   impliedBy: {
     admin: [],
-    member: ["admin"]
+    member: ["admin"],
+    viewer: ["admin", "member"]
   },
   inheritedFrom: {
     admin: { type: "organization", role: "owner" }
@@ -127800,7 +128091,7 @@ var WORKSPACE_ROLE_RELATIONS = {
   },
   inheritedFrom: {
     admin: { type: "resource_group", role: "admin" },
-    viewer: { type: "resource_group", role: "member" }
+    viewer: { type: "resource_group", role: "viewer" }
   }
 };
 
@@ -127808,6 +128099,7 @@ var WORKSPACE_ROLE_RELATIONS = {
 var MAINTENANCE_MODE_INTERNAL_FLAG_NAME = "maintenance-mode";
 var AVAILABLE_INTERNAL_FLAGS = [
   "access-management",
+  "agent-sessions",
   "cimg-private-registry",
   "cluster-admin",
   "coco-dev",
@@ -127815,7 +128107,6 @@ var AVAILABLE_INTERNAL_FLAGS = [
   "coco-secrets",
   "custom-image-entrypoint-autostart",
   "custom-service-image",
-  "gateway-domains",
   "gpu-plan",
   "headless-services",
   "hermetic",
@@ -127826,9 +128117,7 @@ var AVAILABLE_INTERNAL_FLAGS = [
   "native-deploy",
   "o11y",
   "oidc-role-mapping",
-  "openfga-frontend-authz",
-  "openfga-org-authz",
-  "openfga-rg-authz",
+  "oidc-sessions",
   "overview-cockpit",
   "overview-react",
   "persistent-logs",
@@ -127847,7 +128136,6 @@ var AVAILABLE_INTERNAL_FLAGS = [
 ];
 var availableInternalFlags = [...AVAILABLE_INTERNAL_FLAGS];
 var AVAILABLE_PREVIEW_FLAGS = [
-  "openfga-authz",
   "preview-comments",
   "privileged-ports",
   "secret-management",
@@ -128482,7 +128770,7 @@ var toVirtualMachineConfig = toObject({
   diskImageUrl: toNonEmptyString,
   memoryGib: toPositiveNumber,
   storageGib: toPositiveNumber,
-  cloudInitUserDataBase64: toUndefOr(toString)
+  cloudInitUserData: toUndefOr(toString)
 });
 var NAMESPACE_NAME_REGEX = /^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/;
 var MAX_NAMESPACE_LENGTH = 63;
@@ -128781,7 +129069,8 @@ var server = {
   runAsGroup: toUndefOr(toNonNegativeInteger),
   volumeMounts: toUndefOr(toVolumeMounts),
   steps: toUndefOr(toArray(toStep)),
-  profile: toUndefOr(toString)
+  profile: toUndefOr(toString),
+  command: toUndefOr(toArray(toString))
 };
 var toServer = toObject(server);
 var toHeadlessService = toObject({
@@ -128895,6 +129184,7 @@ var deployStageServerToLandscape = (name2, config2, profile) => {
     volumeMounts: config2.volumeMounts,
     steps: config2.steps,
     profile,
+    command: config2.steps === void 0 ? config2.command : void 0,
     isLandscapeGateway,
     landscapeGatewayHttpPort: isLandscapeGateway ? network.landscapeGateway.httpPort : void 0,
     network: has(network) && isAdvancedNetworkConfig(network) ? advancedNetworkToServerNetwork(network) : simpleNetworkToServerNetwork(network, config2.isPublic)
@@ -129884,69 +130174,18 @@ var createAuthnStubClass = (name2, spec) => {
   return klass;
 };
 
-// packages/team-service/common/lib/model/TeamServiceTypes.js
-var Role;
-(function(Role2) {
-  Role2[Role2["Admin"] = 0] = "Admin";
-  Role2[Role2["Member"] = 1] = "Member";
-})(Role || (Role = {}));
-var toRole = toNumericEnum("Role", Role);
-var team = {
-  id: readOnly(toNonNegativeInteger),
-  defaultDataCenterId: readOnly(toNumber),
-  name: readOnly(toString),
-  description: readOnly(toUndefOr(toNullOr(toString))),
-  avatarId: readOnly(toUndefOr(toNullOr(toString))),
-  avatarUrl: toUndefOr(toNullOr(toString)),
-  isFirst: toUndefOr(toBoolean),
-  deletionPending: toUndefOr(toBoolean),
-  createdAt: toUndefOr(toDate),
-  organizationId: toUndefOr(toUuid)
-};
-var toTeam2 = toObject(team);
-var toPermission = withDefault(toBoolean, () => false);
-var toResourceGroupPermissions = toObject(Object.fromEntries(RESOURCE_GROUP_PERMISSIONS.map((p3) => [p3, toPermission])));
-var toResourceGroupRole = toLiteralUnion("ResourceGroupRole", RESOURCE_GROUP_ROLE_RELATIONS.roles);
-var resourceGroupRoles = {
-  highest: toObject({
-    role: toResourceGroupRole,
-    inheritedFrom: toUndefOr(toObject({
-      type: toString,
-      role: toLiteralUnion("OrganizationRole", ORGANIZATION_ROLE_RELATIONS.roles)
-    }))
-  })
-};
-var toResourceGroupRoles = toObject(resourceGroupRoles);
-var teamWithRole = {
-  ...team,
-  role: readOnly(toRole)
-};
-var toTeamWithRole = toObject(teamWithRole);
-var toTeamWithAuthz = toObject({
-  ...teamWithRole,
-  roles: readOnly(toUndefOr(toResourceGroupRoles)),
-  permissions: readOnly(toUndefOr(toResourceGroupPermissions))
+// packages/team-service/common/lib/api/roleSync.js
+var toRoleSyncOperation = toLiteralUnion("RoleSyncOperation", [
+  "write",
+  "delete"
+]);
+var toUnappliedRoleChange = toObject({
+  index: toNonNegativeInteger,
+  reason: toString
 });
-var toTeamMember = toObject({
-  userId: readOnly(toNonNegativeInteger),
-  teamId: readOnly(toNonNegativeInteger),
-  role: readOnly(toRole),
-  pending: readOnly(toBoolean),
-  createdAt: readOnly(toDate),
-  name: toUndefOr(toNullOr(toString)),
-  email: toUndefOr(toNullOr(toString)),
-  avatarUrl: toUndefOr(toNullOr(toString)),
-  deletedAt: toUndefOr(toDate),
-  isOrgAdmin: toUndefOr(toBoolean),
-  roleAssignment: readOnly(toUndefOr(toObject({
-    effective: toResourceGroupRole,
-    assigned: toResourceGroupRole,
-    inherited: toUndefOr(toResourceGroupRole)
-  })))
-});
-var toTeamWithMembers = toObject({
-  ...team,
-  members: toArray(toTeamMember)
+var toApplyRoleChangesResult = toObject({
+  refused: toArray(toUnappliedRoleChange),
+  failed: toArray(toUnappliedRoleChange)
 });
 
 // packages/utils/common/lib/envVars.js
@@ -130038,6 +130277,11 @@ var toGetWorkspaceServiceArgs = toObject({
 var toGetByManagedServiceArgs = toObject({
   id: toUuid
 });
+var toCreateConfidentialWorkloadIdArgs = toObject({
+  teamId: toNonNegativeInteger,
+  vhsmAddress: toFullUrl,
+  name: toString
+});
 var toCreateWorkspaceServiceArgs = toObject({
   teamId: toNonNegativeInteger,
   name: toString,
@@ -130075,13 +130319,28 @@ var toUpdateWorkspaceServiceArgs = toObject({
   storageMib: toUndefOr(toNullOr(toPositiveInteger)),
   sharedVaultName: toUndefOr(toNullOr(toString))
 });
+var toSetStaticBuildArtifactArgs = toObject({
+  ...workspaceServiceArgs,
+  staticBuildArtifact: toStaticBuildArtifact
+});
+var toWorkspaceRole = toLiteralUnion("WorkspaceRole", WORKSPACE_ROLE_RELATIONS.roles);
 var toWorkspaceRoleChange = toObject({
   userId: toNonNegativeInteger,
-  role: toUndefOr(toLiteralUnion("WorkspaceRole", WORKSPACE_ROLE_RELATIONS.roles))
+  role: toUndefOr(toWorkspaceRole)
 });
 var toChangeWorkspaceRolesArgs = toObject({
   workspaceId: toNonNegativeInteger,
   changes: toNonEmptyArray(toWorkspaceRoleChange)
+});
+var toWorkspaceRoleSyncChange = toObject({
+  organizationId: toUuid,
+  workspaceId: toNonNegativeInteger,
+  role: toWorkspaceRole,
+  operation: toRoleSyncOperation
+});
+var toApplyWorkspaceRoleChangesArgs = toObject({
+  userId: toNonNegativeInteger,
+  changes: toArray(toWorkspaceRoleSyncChange)
 });
 var toRevokeWorkspaceRolesArgs = toObject({
   teamIds: toNonEmptyArray(toNonNegativeInteger),
@@ -130091,12 +130350,14 @@ var toListMemberWorkspacesArgs = toObject({
   teamIds: toArray(toNonNegativeInteger),
   userId: toNonNegativeInteger
 });
-var toHasAccessArgs = toObject({
-  ...workspaceServiceArgs,
-  role: toRole
-});
 var toStoreConfidentialSecretsArgs = toObject({
   ...workspaceServiceArgs,
+  secrets: toRecord(toString)
+});
+var toStoreManagedServiceConfidentialSecretsArgs = toObject({
+  teamId: toNonNegativeInteger,
+  vhsmAddress: toFullUrl,
+  workloadId: toString,
   secrets: toRecord(toString)
 });
 
@@ -130533,6 +130794,12 @@ var toCreds = toObject({
   sessionId: readOnly(toString),
   accessToken: readOnly(toString)
 });
+var toTokenRequest = toObject({
+  sessionId: toUndefOr(readOnly(toString))
+});
+var toAccessToken = toObject({
+  accessToken: readOnly(toString)
+});
 var toSessionString = readOnly(toString);
 
 // packages/auth-service/common/lib/Authentication.js
@@ -130655,6 +130922,7 @@ var toBrowserConfig = toObject({
   defaultVhsmAddress: toUndefOr(toString),
   managedVhsmAddress: toUndefOr(toString),
   enforceDefaultVhsmAddress: toUndefOr(toBoolean),
+  cocoLogsUnavailable: toUndefOr(toBoolean),
   oAuth: toPublicOAuthConfig,
   oAuthRedirectUri: toString,
   experiments: toUndefOr(toExperiments),
@@ -130809,7 +131077,7 @@ var toGitAuthUrls = readOnly(toArray(toObject({
   auth: toString,
   configure: toUndefOr(toString)
 })));
-var toAccessToken = readOnly(toObject({
+var toAccessToken2 = readOnly(toObject({
   token: toString,
   expiresAt: toDate
 }));
@@ -130829,7 +131097,7 @@ var gitAuthService = {
   name: "gitAuth",
   methods: {
     createTokens: rpc({
-      response: toAccessToken,
+      response: toAccessToken2,
       request: toAuthCode
     }),
     setUpProviderViaToken: rpc({
@@ -130845,11 +131113,11 @@ var gitAuthService = {
       request: toGitProviderOrAll
     }),
     getAccessToken: rpc({
-      response: toAccessToken,
+      response: toAccessToken2,
       request: toGitProviderKind
     }),
     getAccessTokenForUser: rpc({
-      response: toAccessToken,
+      response: toAccessToken2,
       request: toGetAccessTokenForUserParams
     }),
     getSupportedGitProviders: rpc({
@@ -131059,6 +131327,70 @@ var toSignUpArgs = toObject({
   recaptchaAction: toUndefOr(toString)
 });
 
+// packages/team-service/common/lib/model/TeamServiceTypes.js
+var Role;
+(function(Role2) {
+  Role2[Role2["Admin"] = 0] = "Admin";
+  Role2[Role2["Member"] = 1] = "Member";
+})(Role || (Role = {}));
+var toRole = toNumericEnum("Role", Role);
+var team = {
+  id: readOnly(toNonNegativeInteger),
+  defaultDataCenterId: readOnly(toNumber),
+  name: readOnly(toString),
+  description: readOnly(toUndefOr(toNullOr(toString))),
+  avatarId: readOnly(toUndefOr(toNullOr(toString))),
+  avatarUrl: toUndefOr(toNullOr(toString)),
+  deletionPending: toUndefOr(toBoolean),
+  createdAt: toUndefOr(toDate),
+  organizationId: toUndefOr(toUuid)
+};
+var toTeam2 = toObject(team);
+var toPermission = withDefault(toBoolean, () => false);
+var toResourceGroupPermissions = toObject(Object.fromEntries(RESOURCE_GROUP_PERMISSIONS.map((p3) => [p3, toPermission])));
+var toResourceGroupRole = toLiteralUnion("ResourceGroupRole", RESOURCE_GROUP_ROLE_RELATIONS.roles);
+var resourceGroupRoles = {
+  highest: toObject({
+    role: toResourceGroupRole,
+    inheritedFrom: toUndefOr(toObject({
+      type: toString,
+      role: toLiteralUnion("OrganizationRole", ORGANIZATION_ROLE_RELATIONS.roles)
+    }))
+  })
+};
+var toResourceGroupRoles = toObject(resourceGroupRoles);
+var teamWithRole = {
+  ...team,
+  role: readOnly(toRole)
+};
+var toTeamWithRole = toObject(teamWithRole);
+var toTeamWithAuthz = toObject({
+  ...teamWithRole,
+  roles: readOnly(toUndefOr(toResourceGroupRoles)),
+  permissions: readOnly(toUndefOr(toResourceGroupPermissions))
+});
+var toTeamMember = toObject({
+  userId: readOnly(toNonNegativeInteger),
+  teamId: readOnly(toNonNegativeInteger),
+  role: readOnly(toRole),
+  pending: readOnly(toBoolean),
+  createdAt: readOnly(toDate),
+  name: toUndefOr(toNullOr(toString)),
+  email: toUndefOr(toNullOr(toString)),
+  avatarUrl: toUndefOr(toNullOr(toString)),
+  deletedAt: toUndefOr(toDate),
+  isOrgAdmin: toUndefOr(toBoolean),
+  roleAssignment: readOnly(toUndefOr(toObject({
+    effective: toResourceGroupRole,
+    assigned: toResourceGroupRole,
+    inherited: toUndefOr(toResourceGroupRole)
+  })))
+});
+var toTeamWithMembers = toObject({
+  ...team,
+  members: toArray(toTeamMember)
+});
+
 // packages/auth-service/common/lib/types.js
 var EMAIL_CONFIRMATION_TIMEOUT = duration({ minutes: 1 });
 var emailConfirmation = {
@@ -131168,10 +131500,6 @@ var devDomainAuthResponse = {
   userToken: toString
 };
 var toDevDomainAuthResponse = toObject(devDomainAuthResponse);
-var devDomainTeamRequest = {
-  workspaceId: toNumber
-};
-var toDevDomainTeamRequest = toObject(devDomainTeamRequest);
 var DeactivateUserFailed = DeactivateUserFailed_1 = class DeactivateUserFailed2 extends SimpleSerializableException {
   static create(opts) {
     return new DeactivateUserFailed_1("Failed to delete the user preliminarily. You still have teams which are not ready to be shut down.", opts);
@@ -131246,10 +131574,6 @@ var authService = {
     authForDevDomain: rpc({
       request: toDevDomainAuthRequest,
       response: toDevDomainAuthResponse
-    }),
-    getInvitedTeamIdForDevDomain: rpc({
-      request: toDevDomainTeamRequest,
-      response: toUndefOr(toNumber)
     })
   }
 };
@@ -133163,6 +133487,94 @@ var isValidEmail = (email3) => {
   return true;
 };
 
+// packages/team-service/common/lib/model/TeamServiceArgs.js
+var MAX_TEAM_NAME_LENGTH = 256;
+var MAX_BATCH_SIZE = 100;
+var teamServiceArgs = {
+  teamId: readOnly(toNonNegativeInteger)
+};
+var toTeamServiceArgs = toObject(teamServiceArgs);
+var teamServiceOnBehalfOfUserArgs = {
+  teamId: readOnly(toNonNegativeInteger),
+  userId: readOnly(toNonNegativeInteger)
+};
+var toTeamServiceOnBehalfOfUserArgs = toObject(teamServiceOnBehalfOfUserArgs);
+var toCreateTeamArgs = toObject({
+  name: readOnly(toNonEmptyStringWithMaxLength(MAX_TEAM_NAME_LENGTH)),
+  dc: toUndefOr(toNumber),
+  organizationId: toUndefOr(toUuid)
+});
+var toUpdateTeamArgs = toObject({
+  ...teamServiceArgs,
+  name: readOnly(toUndefOr(toNonEmptyStringWithMaxLength(MAX_TEAM_NAME_LENGTH))),
+  description: readOnly(toUndefOr(toString))
+});
+var toAddMemberArgs = toObject({
+  ...teamServiceArgs,
+  userEmail: toString,
+  role: toResourceGroupRole,
+  addToOrg: toUndefOr(toBoolean)
+});
+var toSendInviteArgs = toObject({
+  ...teamServiceArgs,
+  userEmail: toString,
+  role: toRole,
+  addToOrg: toUndefOr(toBoolean)
+});
+var toUpdateAvatarIdArgs = toObject({
+  ...teamServiceArgs,
+  avatarId: readOnly(toNullOr(toString))
+});
+var toRemoveMemberArgs = toObject({
+  ...teamServiceArgs,
+  userId: toNonNegativeInteger
+});
+var toSetDeletionPendingArgs = toObject({
+  ...teamServiceArgs,
+  boolean: toBoolean
+});
+var toLegacyRemoveMemberArgs = toObject({
+  ...teamServiceArgs,
+  userEmail: toString
+});
+var toChangeRoleArgs = toObject({
+  ...teamServiceArgs,
+  userId: toNonNegativeInteger,
+  role: toOr(toResourceGroupRole, toRole)
+});
+var toRoleChange = toObject({
+  userId: toNonNegativeInteger,
+  role: toResourceGroupRole
+});
+var toChangeRolesArgs = toObject({
+  ...teamServiceArgs,
+  changes: toNonEmptyArrayWithMaxLength(toRoleChange, MAX_BATCH_SIZE)
+});
+var toRemoveMembersArgs = toObject({
+  ...teamServiceArgs,
+  userIds: toNonEmptyArrayWithMaxLength(toNonNegativeInteger, MAX_BATCH_SIZE)
+});
+var toEnsureTeamRoleArgs = toObject({
+  ...teamServiceArgs,
+  userId: toNonNegativeInteger,
+  role: toRole
+});
+var toTeamRoleChange = toObject({
+  ...teamServiceArgs,
+  organizationId: toUuid,
+  role: toResourceGroupRole,
+  operation: toRoleSyncOperation
+});
+var toApplyTeamRoleChangesArgs = toObject({
+  userId: toNonNegativeInteger,
+  changes: toArray(toTeamRoleChange)
+});
+var toUploadFileArgs2 = toObject({
+  ...teamServiceArgs,
+  type: readOnly(toString),
+  file: readOnly(toString)
+});
+
 // packages/team-service/common/lib/api/organization.js
 var __decorate14 = function(decorators, target, key, desc) {
   var c2 = arguments.length, r2 = c2 < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d4;
@@ -133207,6 +133619,7 @@ var toOrgRole = toLiteralUnion("orgRole", [
   "admin",
   "member"
 ]);
+var toOrganizationRole = toLiteralUnion("OrganizationRole", ORGANIZATION_ROLE_RELATIONS.roles);
 var organizationServiceArgs = {
   organizationId: toUuid
 };
@@ -133225,10 +133638,37 @@ var toChangeOrgRoleArgs = toObject({
   userId: toNonNegativeInteger,
   role: toOrgRole
 });
+var toOrgMemberRoleChange = toObject({
+  userId: toNonNegativeInteger,
+  role: toOrgRole
+});
+var toChangeOrgRolesArgs = toObject({
+  ...organizationServiceArgs,
+  changes: toNonEmptyArrayWithMaxLength(toOrgMemberRoleChange, MAX_BATCH_SIZE)
+});
+var toRemoveOrgMembersArgs = toObject({
+  ...organizationServiceArgs,
+  userIds: toNonEmptyArrayWithMaxLength(toNonNegativeInteger, MAX_BATCH_SIZE)
+});
 var toEnsureOrgRoleArgs = toObject({
   ...organizationServiceArgs,
   userId: toNonNegativeInteger,
   role: toOrgRole
+});
+var toOrgRoleChange = toObject({
+  ...organizationServiceArgs,
+  role: toOrganizationRole,
+  operation: toRoleSyncOperation
+});
+var toApplyOrgRoleChangesArgs = toObject({
+  userId: toNonNegativeInteger,
+  changes: toArray(toOrgRoleChange)
+});
+var roleMappingSettings = { enforced: toBoolean };
+var toRoleMappingSettings = toObject(roleMappingSettings);
+var toSetRoleMappingSettingsArgs = toObject({
+  ...organizationServiceArgs,
+  ...roleMappingSettings
 });
 var toAddOrgMemberArgs = toObject({
   ...organizationServiceArgs,
@@ -133328,11 +133768,14 @@ var toOrganization = toObject({
   name: toString,
   createdAt: toDate
 });
+var toPermission2 = withDefault(toBoolean, () => false);
+var toOrganizationPermissions = toObject(Object.fromEntries(ORGANIZATION_PERMISSIONS.map((p3) => [p3, toPermission2])));
 var toOrganizationWithRole = toObject({
   id: toUuid,
   name: toString,
   createdAt: toDate,
-  role: toOrgRole
+  role: toOrgRole,
+  permissions: toUndefOr(toOrganizationPermissions)
 });
 var organizationService = {
   name: "organization",
@@ -133345,8 +133788,24 @@ var organizationService = {
       request: toChangeOrgRoleArgs,
       response: toVoid
     }),
+    changeOrgRoles: rpc({
+      request: toChangeOrgRolesArgs,
+      response: toVoid
+    }),
     ensureOrgRole: rpc({
       request: toEnsureOrgRoleArgs,
+      response: toVoid
+    }),
+    applyOrgRoleChanges: rpc({
+      request: toApplyOrgRoleChangesArgs,
+      response: toApplyRoleChangesResult
+    }),
+    getRoleMappingSettings: rpc({
+      request: toOrganizationServiceArgs,
+      response: toRoleMappingSettings
+    }),
+    setRoleMappingSettings: rpc({
+      request: toSetRoleMappingSettingsArgs,
       response: toVoid
     }),
     leaveOrg: rpc({
@@ -133380,76 +133839,14 @@ var organizationService = {
     removeOrgMember: rpc({
       request: toRemoveOrgMemberArgs,
       response: toVoid
+    }),
+    removeOrgMembers: rpc({
+      request: toRemoveOrgMembersArgs,
+      response: toVoid
     })
   }
 };
 var organizationStub = createAuthnStubClass("OrganizationService", organizationService);
-
-// packages/team-service/common/lib/model/TeamServiceArgs.js
-var MAX_TEAM_NAME_LENGTH = 256;
-var teamServiceArgs = {
-  teamId: readOnly(toNonNegativeInteger)
-};
-var toTeamServiceArgs = toObject(teamServiceArgs);
-var teamServiceOnBehalfOfUserArgs = {
-  teamId: readOnly(toNonNegativeInteger),
-  userId: readOnly(toNonNegativeInteger)
-};
-var toTeamServiceOnBehalfOfUserArgs = toObject(teamServiceOnBehalfOfUserArgs);
-var toCreateTeamArgs = toObject({
-  name: readOnly(toNonEmptyStringWithMaxLength(MAX_TEAM_NAME_LENGTH)),
-  dc: toUndefOr(toNumber),
-  firstTeamToken: readOnly(toUndefOr(toString)),
-  organizationId: toUndefOr(toUuid)
-});
-var toUpdateTeamArgs = toObject({
-  ...teamServiceArgs,
-  name: readOnly(toUndefOr(toNonEmptyStringWithMaxLength(MAX_TEAM_NAME_LENGTH))),
-  description: readOnly(toUndefOr(toString))
-});
-var toAddMemberArgs = toObject({
-  ...teamServiceArgs,
-  userEmail: toString,
-  role: toResourceGroupRole,
-  addToOrg: toUndefOr(toBoolean)
-});
-var toSendInviteArgs = toObject({
-  ...teamServiceArgs,
-  userEmail: toString,
-  role: toRole,
-  addToOrg: toUndefOr(toBoolean)
-});
-var toUpdateAvatarIdArgs = toObject({
-  ...teamServiceArgs,
-  avatarId: readOnly(toNullOr(toString))
-});
-var toRemoveMemberArgs = toObject({
-  ...teamServiceArgs,
-  userId: toNonNegativeInteger
-});
-var toSetDeletionPendingArgs = toObject({
-  ...teamServiceArgs,
-  boolean: toBoolean
-});
-var toLegacyRemoveMemberArgs = toObject({
-  ...teamServiceArgs,
-  userEmail: toString
-});
-var toChangeRoleArgs = toObject({
-  ...teamServiceArgs,
-  userId: toNonNegativeInteger,
-  role: toOr(toResourceGroupRole, toRole)
-});
-var toEnsureTeamRoleArgs = toObject({
-  ...teamServiceArgs,
-  userId: toNonNegativeInteger,
-  role: toRole
-});
-var toUploadFileArgs2 = toObject({
-  ...teamServiceArgs,
-  type: readOnly(toString),
-  file: readOnly(toString)
-});
 
 // packages/workspace-service/common/lib/api/workspaces.js
 var __decorate15 = function(decorators, target, key, desc) {
@@ -133463,7 +133860,6 @@ var VpnConfigNotFound = class VpnConfigNotFound2 extends SimpleSerializableExcep
 VpnConfigNotFound = __decorate15([
   registerError()
 ], VpnConfigNotFound);
-var toWorkspaceRole = toLiteralUnion("WorkspaceRole", WORKSPACE_ROLE_RELATIONS.roles);
 var toWorkspaceRoleAssignment2 = toObject({
   userId: toNonNegativeInteger,
   effective: toWorkspaceRole,
@@ -133518,6 +133914,10 @@ var workspacesService = {
       request: toRevokeWorkspaceRolesArgs,
       response: toVoid
     }),
+    applyWorkspaceRoleChanges: rpc({
+      request: toApplyWorkspaceRoleChangesArgs,
+      response: toApplyRoleChangesResult
+    }),
     listTeamsWorkspaces: rpc({
       request: toTeamsWorkspacesArgs,
       response: toArray(toWorkspaceSummary)
@@ -133552,9 +133952,10 @@ var workspacesService = {
       request: toGetByManagedServiceArgs,
       response: toWorkspace
     }),
-    hasAccess: rpc({
-      request: toHasAccessArgs,
-      response: toVoid
+    createConfidentialWorkloadId: rpc({
+      request: toCreateConfidentialWorkloadIdArgs,
+      response: toObject({ workloadId: toString }),
+      defaultOptions: { timeout: duration({ seconds: 10 }) }
     }),
     isSameDataCenter: rpc({
       request: toWorkspaceServiceArgs2,
@@ -133568,10 +133969,19 @@ var workspacesService = {
       request: toVoid,
       response: toArray(toWorkspace)
     }),
+    setStaticBuildArtifact: rpc({
+      request: toSetStaticBuildArtifactArgs,
+      response: toVoid
+    }),
     storeConfidentialSecrets: rpc({
       request: toStoreConfidentialSecretsArgs,
       response: toVoid,
       defaultOptions: { timeout: duration({ seconds: 30 }) }
+    }),
+    storeManagedServiceConfidentialSecrets: rpc({
+      request: toStoreManagedServiceConfidentialSecretsArgs,
+      response: toVoid,
+      defaultOptions: { timeout: duration({ seconds: 8 }) }
     }),
     updateWorkspace: rpc({
       request: toUpdateWorkspaceServiceArgs,
@@ -133902,7 +134312,6 @@ var NotEnoughSeats_1;
 var AddMemberFailed_1;
 var IsAlreadyMember_1;
 var AddToOrgFailed_1;
-var InvalidInvitation_1;
 var TeamUpdateFailed_1;
 var FileTooLarge_1;
 var IncorrectType_1;
@@ -133910,7 +134319,6 @@ var AvatarNotFound_1;
 var FetchTeamsFailed_1;
 var SetDeletionPendingFailed_1;
 var ReactivateDeletedUserTeamsFailed_1;
-var FetchInvitationsFailed_1;
 var NotOrganizationMember_1;
 var FetchMembersFailed = FetchMembersFailed_1 = class FetchMembersFailed2 extends SimpleSerializableException {
   static create(opts) {
@@ -133992,14 +134400,6 @@ var AddToOrgFailed = AddToOrgFailed_1 = class AddToOrgFailed2 extends SimpleSeri
 AddToOrgFailed = AddToOrgFailed_1 = __decorate16([
   registerError()
 ], AddToOrgFailed);
-var InvalidInvitation = InvalidInvitation_1 = class InvalidInvitation2 extends SimpleSerializableException {
-  static create(opts) {
-    return new InvalidInvitation_1("Failed to accept invitation.", opts);
-  }
-};
-InvalidInvitation = InvalidInvitation_1 = __decorate16([
-  registerError()
-], InvalidInvitation);
 var TeamUpdateFailed = TeamUpdateFailed_1 = class TeamUpdateFailed2 extends SimpleSerializableException {
   static create(opts) {
     return new TeamUpdateFailed_1("Team update failed please try again later", opts);
@@ -134061,14 +134461,6 @@ var ReactivateDeletedUserTeamsFailed = ReactivateDeletedUserTeamsFailed_1 = clas
 ReactivateDeletedUserTeamsFailed = ReactivateDeletedUserTeamsFailed_1 = __decorate16([
   registerError()
 ], ReactivateDeletedUserTeamsFailed);
-var FetchInvitationsFailed = FetchInvitationsFailed_1 = class FetchInvitationsFailed2 extends SimpleSerializableException {
-  static create(opts) {
-    return new FetchInvitationsFailed_1("Failed to fetch your invitations. Please try again later", opts);
-  }
-};
-FetchInvitationsFailed = FetchInvitationsFailed_1 = __decorate16([
-  registerError()
-], FetchInvitationsFailed);
 var DeleteTeamFailed = class DeleteTeamFailed2 extends SimpleSerializableException {
 };
 DeleteTeamFailed = __decorate16([
@@ -134130,10 +134522,6 @@ var teamService = {
       request: toTeamServiceArgs,
       response: toString
     }),
-    hasAdminAccess: rpc({
-      request: toTeamServiceArgs,
-      response: toBoolean
-    }),
     reactivateDeletedUserTeams: rpc({
       request: toVoid,
       response: toArray(toTeamWithRole),
@@ -134151,6 +134539,10 @@ var teamService = {
       request: toChangeRoleArgs,
       response: toVoid
     }),
+    changeRoles: rpc({
+      request: toChangeRolesArgs,
+      response: toVoid
+    }),
     addMember: rpc({
       request: toAddMemberArgs,
       response: toVoid
@@ -134162,6 +134554,10 @@ var teamService = {
     ensureTeamRole: rpc({
       request: toEnsureTeamRoleArgs,
       response: toVoid
+    }),
+    applyTeamRoleChanges: rpc({
+      request: toApplyTeamRoleChangesArgs,
+      response: toApplyRoleChangesResult
     }),
     leaveTeam: rpc({
       request: toTeamServiceArgs,
@@ -134175,6 +134571,10 @@ var teamService = {
       request: toRemoveMemberArgs,
       response: toVoid
     }),
+    removeMembers: rpc({
+      request: toRemoveMembersArgs,
+      response: toVoid
+    }),
     setDeletionPending: rpc({
       request: toSetDeletionPendingArgs,
       response: toVoid
@@ -134183,17 +134583,9 @@ var teamService = {
       request: toTeamServiceArgs,
       response: toBoolean
     }),
-    acceptInvite: rpc({
-      request: toTeamServiceArgs,
-      response: toVoid
-    }),
     deleteAvatar: rpc({
       request: toTeamServiceArgs,
       response: toVoid
-    }),
-    listInvitations: rpc({
-      request: toVoid,
-      response: toArray(toTeamWithRole)
     })
   }
 };
@@ -155021,7 +155413,8 @@ var backupStoreSchema = external_exports.discriminatedUnion("type", [
   })
 ]);
 var backupStoreSecretsSchema = external_exports.strictObject({
-  secretKey: external_exports.string().min(1)
+  secretKey: external_exports.string().min(1),
+  encryptionKey: external_exports.string().min(1).optional()
 });
 
 // packages/marketplace/common/lib/api/model/provider.js
